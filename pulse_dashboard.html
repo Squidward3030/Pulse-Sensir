@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PulseMonitor — ESP32 Heart Rate Dashboard</title>
+<link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Syne:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #0a0a0f;
+    --surface: #12121a;
+    --surface2: #1a1a26;
+    --border: rgba(255,255,255,0.07);
+    --accent: #ff3d6b;
+    --accent2: #ff8fa3;
+    --green: #00e5a0;
+    --yellow: #ffd166;
+    --text: #f0eeff;
+    --muted: rgba(240,238,255,0.45);
+    --mono: 'DM Mono', monospace;
+    --sans: 'Syne', sans-serif;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    min-height: 100vh;
+  }
+
+  /* NOISE TEXTURE */
+  body::before {
+    content: '';
+    position: fixed; inset: 0;
+    background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.03'/%3E%3C/svg%3E");
+    pointer-events: none; z-index: 0;
+  }
+
+  .wrapper { position: relative; z-index: 1; max-width: 1100px; margin: 0 auto; padding: 2rem 1.5rem 4rem; }
+
+  /* HEADER */
+  header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 2.5rem; padding-bottom: 1.5rem; border-bottom: 1px solid var(--border); }
+  .logo { display: flex; align-items: center; gap: 12px; }
+  .hearticon { width: 36px; height: 36px; animation: beat 1s ease-in-out infinite; }
+  @keyframes beat { 0%,100%{transform:scale(1)} 30%{transform:scale(1.25)} 60%{transform:scale(0.95)} }
+  .logo h1 { font-size: 1.3rem; font-weight: 700; letter-spacing: -0.02em; }
+  .logo span { color: var(--accent); }
+  .status-badge { display: flex; align-items: center; gap: 8px; font-family: var(--mono); font-size: 12px; color: var(--muted); background: var(--surface); border: 1px solid var(--border); border-radius: 20px; padding: 6px 14px; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+  .dot.live { background: var(--green); animation: pulse-dot 1.5s ease infinite; }
+  @keyframes pulse-dot { 0%,100%{box-shadow:0 0 0 0 rgba(0,229,160,0.4)} 50%{box-shadow:0 0 0 5px rgba(0,229,160,0)} }
+
+  /* CONFIG SECTION */
+  .config-bar { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 1.25rem 1.5rem; margin-bottom: 2rem; display: flex; flex-wrap: wrap; gap: 1rem; align-items: flex-end; }
+  .config-bar label { font-size: 11px; font-family: var(--mono); color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; display: block; margin-bottom: 6px; }
+  .config-bar input { background: var(--surface2); border: 1px solid var(--border); border-radius: 8px; color: var(--text); font-family: var(--mono); font-size: 13px; padding: 8px 12px; width: 240px; outline: none; transition: border 0.2s; }
+  .config-bar input:focus { border-color: var(--accent); }
+  .btn { padding: 9px 20px; border-radius: 8px; border: none; font-family: var(--sans); font-size: 13px; font-weight: 600; cursor: pointer; transition: all 0.15s; }
+  .btn-primary { background: var(--accent); color: #fff; }
+  .btn-primary:hover { background: #ff1f56; transform: translateY(-1px); }
+  .btn-secondary { background: transparent; color: var(--muted); border: 1px solid var(--border); }
+  .btn-secondary:hover { color: var(--text); border-color: rgba(255,255,255,0.2); }
+
+  /* METRIC CARDS */
+  .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 1rem; margin-bottom: 2rem; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 1.25rem 1.5rem; }
+  .card-label { font-size: 11px; font-family: var(--mono); color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; margin-bottom: 10px; }
+  .card-value { font-size: 2.4rem; font-weight: 700; line-height: 1; }
+  .card-unit { font-size: 14px; font-weight: 400; color: var(--muted); margin-left: 4px; }
+  .card-sub { font-size: 12px; font-family: var(--mono); color: var(--muted); margin-top: 6px; }
+  .val-bpm { color: var(--accent2); }
+  .val-spo2 { color: var(--green); }
+  .val-status { color: var(--yellow); font-size: 1.2rem; font-weight: 600; }
+  .status-ok { color: var(--green); }
+
+  /* CHART AREA */
+  .chart-section { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 1.5rem; margin-bottom: 1.5rem; }
+  .chart-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.2rem; }
+  .chart-title { font-size: 13px; font-family: var(--mono); color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+  .chart-controls { display: flex; gap: 8px; }
+  .chip { font-size: 11px; font-family: var(--mono); padding: 4px 10px; border-radius: 20px; border: 1px solid var(--border); color: var(--muted); cursor: pointer; transition: all 0.15s; }
+  .chip.active { border-color: var(--accent); color: var(--accent); }
+  canvas#ecgCanvas { width: 100%; height: 140px; display: block; }
+
+  /* HISTORY TABLE */
+  .history-section { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 1.5rem; }
+  .history-section h2 { font-size: 13px; font-family: var(--mono); color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; margin-bottom: 1rem; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; font-family: var(--mono); }
+  th { color: var(--muted); font-weight: 500; text-align: left; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; }
+  td { padding: 10px 0; border-bottom: 1px solid var(--border); color: var(--text); }
+  tr:last-child td { border-bottom: none; }
+  .bpm-cell { color: var(--accent2); font-weight: 500; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 20px; font-size: 11px; }
+  .badge-normal { background: rgba(0,229,160,0.12); color: var(--green); border: 1px solid rgba(0,229,160,0.2); }
+  .badge-high { background: rgba(255,61,107,0.12); color: var(--accent); border: 1px solid rgba(255,61,107,0.2); }
+  .badge-low { background: rgba(255,209,102,0.12); color: var(--yellow); border: 1px solid rgba(255,209,102,0.2); }
+
+  /* SETUP GUIDE */
+  .setup-section { margin-top: 2rem; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 1.5rem; }
+  .setup-section h2 { font-size: 13px; font-family: var(--mono); color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; margin-bottom: 1.2rem; }
+  .step { display: flex; gap: 14px; margin-bottom: 1rem; }
+  .step-num { min-width: 24px; height: 24px; border-radius: 50%; background: rgba(255,61,107,0.15); border: 1px solid rgba(255,61,107,0.3); color: var(--accent); font-size: 12px; font-weight: 700; display: flex; align-items: center; justify-content: center; }
+  .step-text { font-size: 14px; color: var(--muted); line-height: 1.6; }
+  .step-text strong { color: var(--text); }
+  code { font-family: var(--mono); background: var(--surface2); border: 1px solid var(--border); border-radius: 5px; padding: 1px 6px; font-size: 12px; color: var(--accent2); }
+
+  .wiring-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; margin: 1rem 0; }
+  .wire { background: var(--surface2); border: 1px solid var(--border); border-radius: 8px; padding: 10px 14px; font-family: var(--mono); font-size: 13px; display: flex; align-items: center; gap: 10px; }
+  .wire-dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
+  .wire-red { background: #ff4444; }
+  .wire-black { background: #666; }
+  .wire-purple { background: #9f7aea; }
+
+  @media(max-width:600px) {
+    .wiring-grid { grid-template-columns: 1fr; }
+    .config-bar input { width: 100%; }
+    .card-value { font-size: 1.8rem; }
+  }
+</style>
+</head>
+<body>
+<div class="wrapper">
+
+  <header>
+    <div class="logo">
+      <svg class="hearticon" viewBox="0 0 36 36" fill="none">
+        <path d="M18 30s-14-8.5-14-17a8 8 0 0 1 14-5.3A8 8 0 0 1 32 13c0 8.5-14 17-14 17z" fill="#ff3d6b" opacity="0.9"/>
+        <polyline points="7,18 10,13 13,20 17,10 20,22 23,16 26,18" stroke="white" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <h1>Pulse<span>Monitor</span></h1>
+    </div>
+    <div class="status-badge">
+      <div class="dot" id="statusDot"></div>
+      <span id="statusText">Menunggu koneksi...</span>
+    </div>
+  </header>
+
+  <!-- CONFIG BAR -->
+  <div class="config-bar">
+    <div>
+      <label>Alamat IP ESP32</label>
+      <input type="text" id="espIp" placeholder="contoh: 192.168.1.10" value="">
+    </div>
+    <div>
+      <label>Port</label>
+      <input type="text" id="espPort" placeholder="80" value="80" style="width:90px;">
+    </div>
+    <button class="btn btn-primary" onclick="connectESP()">Sambungkan</button>
+    <button class="btn btn-secondary" onclick="useDemo()">Gunakan Demo</button>
+  </div>
+
+  <!-- METRIC CARDS -->
+  <div class="metrics">
+    <div class="card">
+      <div class="card-label">Detak Jantung</div>
+      <div class="card-value val-bpm"><span id="bpmVal">--</span><span class="card-unit">BPM</span></div>
+      <div class="card-sub" id="bpmRange">Tempatkan jari ke sensor</div>
+    </div>
+    <div class="card">
+      <div class="card-label">SpO₂ (Estimasi)</div>
+      <div class="card-value val-spo2"><span id="spo2Val">--</span><span class="card-unit">%</span></div>
+      <div class="card-sub">Saturasi oksigen</div>
+    </div>
+    <div class="card">
+      <div class="card-label">Status</div>
+      <div class="card-value val-status" id="statusVal">—</div>
+      <div class="card-sub" id="statusSub">Belum terdeteksi</div>
+    </div>
+    <div class="card">
+      <div class="card-label">Durasi Sesi</div>
+      <div class="card-value" style="color:var(--yellow);font-size:1.5rem;" id="sessionTime">00:00</div>
+      <div class="card-sub" id="readingCount">0 pembacaan</div>
+    </div>
+  </div>
+
+  <!-- ECG CHART -->
+  <div class="chart-section">
+    <div class="chart-header">
+      <span class="chart-title">Sinyal Sensor Real-time</span>
+      <div class="chart-controls">
+        <span class="chip active" onclick="setZoom(1, this)">1×</span>
+        <span class="chip" onclick="setZoom(2, this)">2×</span>
+        <span class="chip" onclick="setZoom(4, this)">4×</span>
+      </div>
+    </div>
+    <canvas id="ecgCanvas"></canvas>
+  </div>
+
+  <!-- HISTORY -->
+  <div class="history-section">
+    <h2>Riwayat Pembacaan</h2>
+    <table>
+      <thead><tr><th>Waktu</th><th>BPM</th><th>SpO₂</th><th>Status</th></tr></thead>
+      <tbody id="historyBody">
+        <tr><td colspan="4" style="color:var(--muted);text-align:center;padding:2rem 0;">Belum ada data. Sambungkan ESP32 atau gunakan demo.</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <!-- SETUP GUIDE -->
+  <div class="setup-section">
+    <h2>Panduan Setup & Wiring</h2>
+
+    <div style="margin-bottom:1.2rem;">
+      <div style="font-size:12px;font-family:var(--mono);color:var(--muted);margin-bottom:8px;">WIRING ESP32 ↔ PULSESENSOR</div>
+      <div class="wiring-grid">
+        <div class="wire"><div class="wire-dot wire-red"></div><span>Merah → 3.3V</span></div>
+        <div class="wire"><div class="wire-dot wire-black"></div><span>Hitam → GND</span></div>
+        <div class="wire"><div class="wire-dot wire-purple"></div><span>Ungu → GPIO34</span></div>
+      </div>
+    </div>
+
+    <div class="step"><div class="step-num">1</div><div class="step-text"><strong>Upload kode Arduino</strong> ke ESP32 (kode tersedia di bawah). Pastikan WiFi SSID dan password sudah diisi.</div></div>
+    <div class="step"><div class="step-num">2</div><div class="step-text"><strong>Catat IP ESP32</strong> yang tampil di Serial Monitor. Biasanya seperti <code>192.168.x.x</code></div></div>
+    <div class="step"><div class="step-num">3</div><div class="step-text"><strong>Host website ini</strong> di Netlify, GitHub Pages, atau Vercel (gratis). Upload file HTML ini — langsung jadi, dapat URL publik.</div></div>
+    <div class="step"><div class="step-num">4</div><div class="step-text"><strong>Masukkan IP ESP32</strong> di kolom atas, klik Sambungkan. Dashboard akan polling data setiap 1 detik via HTTP GET.</div></div>
+    <div class="step"><div class="step-num">5</div><div class="step-text">⚠️ <strong>Catatan CORS:</strong> ESP32 harus kirim header <code>Access-Control-Allow-Origin: *</code> di response HTTP-nya (sudah termasuk di kode Arduino di bawah).</div></div>
+
+    <details style="margin-top:1.2rem;">
+      <summary style="cursor:pointer;font-size:13px;font-family:var(--mono);color:var(--accent2);padding:8px 0;">▶ Lihat Kode Arduino untuk ESP32</summary>
+      <pre style="background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:1.2rem;margin-top:1rem;overflow-x:auto;font-family:var(--mono);font-size:12px;color:#c9d1d9;line-height:1.6;">#include &lt;WiFi.h&gt;
+#include &lt;WebServer.h&gt;
+
+const char* ssid     = "NAMA_WIFI_KAMU";
+const char* password = "PASSWORD_WIFI_KAMU";
+
+#define PULSE_PIN 34
+WebServer server(80);
+
+int bpm = 0;
+unsigned long lastBeat = 0;
+int threshold = 550;
+
+void handleData() {
+  server.sendHeader("Access-Control-Allow-Origin", "*");
+  String json = "{";
+  json += "\"bpm\":" + String(bpm) + ",";
+  json += "\"raw\":" + String(analogRead(PULSE_PIN)) + ",";
+  json += "\"spo2\":98";  // estimasi statis (sensor ini tidak mendukung SpO2)
+  json += "}";
+  server.send(200, "application/json", json);
+}
+
+void handleRoot() {
+  server.sendHeader("Access-Control-Allow-Origin", "*");
+  server.send(200, "text/plain", "ESP32 PulseMonitor OK");
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(PULSE_PIN, INPUT);
+  WiFi.begin(ssid, password);
+  while (WiFi.status() != WL_CONNECTED) { delay(500); Serial.print("."); }
+  Serial.println("\nIP: " + WiFi.localIP().toString());
+  server.on("/", handleRoot);
+  server.on("/data", handleData);
+  server.begin();
+}
+
+void loop() {
+  server.handleClient();
+  int val = analogRead(PULSE_PIN);
+  if (val &gt; threshold) {
+    unsigned long now = millis();
+    if (now - lastBeat &gt; 300) {
+      bpm = 60000 / (now - lastBeat);
+      if (bpm &lt; 40 || bpm &gt; 200) bpm = 0;
+      lastBeat = now;
+    }
+  }
+}</pre>
+    </details>
+  </div>
+
+</div>
+
+<script>
+let demoMode = false;
+let connected = false;
+let espUrl = '';
+let pollInterval = null;
+let sessionStart = null;
+let readingCount = 0;
+let sessionTimer = null;
+let zoomFactor = 1;
+
+const canvas = document.getElementById('ecgCanvas');
+const ctx = canvas.getContext('2d');
+let signalBuffer = [];
+const BUFFER_SIZE = 200;
+
+function resizeCanvas() {
+  canvas.width = canvas.offsetWidth * window.devicePixelRatio;
+  canvas.height = 140 * window.devicePixelRatio;
+  ctx.scale(window.devicePixelRatio, window.devicePixelRatio);
+}
+window.addEventListener('resize', resizeCanvas);
+resizeCanvas();
+
+function drawECG() {
+  const w = canvas.offsetWidth;
+  const h = 140;
+  ctx.clearRect(0, 0, w, h);
+
+  // Grid
+  ctx.strokeStyle = 'rgba(255,255,255,0.04)';
+  ctx.lineWidth = 1;
+  for (let x = 0; x < w; x += 40) {
+    ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,h); ctx.stroke();
+  }
+  for (let y = 0; y < h; y += 28) {
+    ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(w,y); ctx.stroke();
+  }
+
+  if (signalBuffer.length < 2) return;
+
+  // Signal line
+  ctx.strokeStyle = '#ff3d6b';
+  ctx.lineWidth = 1.8;
+  ctx.shadowColor = '#ff3d6b';
+  ctx.shadowBlur = 6;
+  ctx.beginPath();
+  const step = w / BUFFER_SIZE;
+  const mid = 4095 / 2;
+  const amp = (h / 2 - 10) * zoomFactor;
+
+  signalBuffer.forEach((v, i) => {
+    const x = i * step;
+    const normalized = (v - mid) / mid;
+    const y = h / 2 - normalized * amp;
+    i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+  });
+  ctx.stroke();
+  ctx.shadowBlur = 0;
+}
+
+function setZoom(z, el) {
+  zoomFactor = z;
+  document.querySelectorAll('.chip').forEach(c => c.classList.remove('active'));
+  el.classList.add('active');
+}
+
+function updateMetrics(bpm, spo2, raw) {
+  document.getElementById('bpmVal').textContent = bpm > 0 ? bpm : '--';
+  document.getElementById('spo2Val').textContent = spo2 > 0 ? spo2 : '--';
+
+  let status, statusSub, cls;
+  if (bpm <= 0) {
+    status = '—'; statusSub = 'Sinyal lemah / tidak ada jari'; cls = '';
+  } else if (bpm < 60) {
+    status = 'Rendah'; statusSub = 'Bradikardi'; cls = '';
+    document.getElementById('statusVal').style.color = 'var(--yellow)';
+  } else if (bpm > 100) {
+    status = 'Tinggi'; statusSub = 'Takikardi'; cls = '';
+    document.getElementById('statusVal').style.color = 'var(--accent)';
+  } else {
+    status = 'Normal'; statusSub = 'Detak jantung normal'; cls = 'status-ok';
+    document.getElementById('statusVal').style.color = 'var(--green)';
+  }
+
+  document.getElementById('statusVal').textContent = status;
+  document.getElementById('statusSub').textContent = statusSub;
+  document.getElementById('bpmRange').textContent = bpm > 0 ? (bpm < 60 ? '< 60 BPM' : bpm > 100 ? '> 100 BPM' : '60–100 BPM') : 'Tempatkan jari ke sensor';
+
+  signalBuffer.push(raw);
+  if (signalBuffer.length > BUFFER_SIZE) signalBuffer.shift();
+
+  readingCount++;
+  document.getElementById('readingCount').textContent = readingCount + ' pembacaan';
+
+  if (bpm > 0) addHistory(bpm, spo2, status);
+  drawECG();
+}
+
+function addHistory(bpm, spo2, status) {
+  const tbody = document.getElementById('historyBody');
+  if (tbody.querySelector('td[colspan]')) tbody.innerHTML = '';
+  const now = new Date().toLocaleTimeString('id-ID');
+  let badgeClass = status === 'Normal' ? 'badge-normal' : status === 'Tinggi' ? 'badge-high' : 'badge-low';
+  const row = `<tr>
+    <td>${now}</td>
+    <td class="bpm-cell">${bpm}</td>
+    <td>${spo2}%</td>
+    <td><span class="badge ${badgeClass}">${status}</span></td>
+  </tr>`;
+  tbody.insertAdjacentHTML('afterbegin', row);
+  if (tbody.querySelectorAll('tr').length > 20) tbody.lastElementChild.remove();
+}
+
+function startSession() {
+  sessionStart = Date.now();
+  sessionTimer = setInterval(() => {
+    const elapsed = Math.floor((Date.now() - sessionStart) / 1000);
+    const m = String(Math.floor(elapsed / 60)).padStart(2,'0');
+    const s = String(elapsed % 60).padStart(2,'0');
+    document.getElementById('sessionTime').textContent = m + ':' + s;
+  }, 1000);
+}
+
+function connectESP() {
+  const ip = document.getElementById('espIp').value.trim();
+  const port = document.getElementById('espPort').value.trim() || '80';
+  if (!ip) { alert('Masukkan IP ESP32 terlebih dahulu.'); return; }
+  espUrl = `http://${ip}:${port}/data`;
+  demoMode = false;
+  if (pollInterval) clearInterval(pollInterval);
+  if (sessionTimer) clearInterval(sessionTimer);
+  startSession();
+
+  const dot = document.getElementById('statusDot');
+  document.getElementById('statusText').textContent = 'Menghubungkan...';
+
+  pollInterval = setInterval(async () => {
+    try {
+      const res = await fetch(espUrl, { signal: AbortSignal.timeout(2000) });
+      const data = await res.json();
+      dot.className = 'dot live';
+      document.getElementById('statusText').textContent = 'Terhubung ke ' + ip;
+      updateMetrics(data.bpm || 0, data.spo2 || 0, data.raw || 2048);
+    } catch(e) {
+      dot.className = 'dot';
+      document.getElementById('statusText').textContent = 'Koneksi gagal – coba lagi';
+    }
+  }, 1000);
+}
+
+// DEMO MODE
+let demoPhase = 0;
+let demoTimer = 0;
+function useDemo() {
+  demoMode = true;
+  if (pollInterval) clearInterval(pollInterval);
+  if (sessionTimer) clearInterval(sessionTimer);
+  startSession();
+  document.getElementById('statusDot').className = 'dot live';
+  document.getElementById('statusText').textContent = 'Mode Demo Aktif';
+
+  pollInterval = setInterval(() => {
+    demoTimer++;
+    const bpm = Math.round(72 + Math.sin(demoTimer / 10) * 8 + (Math.random() - 0.5) * 4);
+    const spo2 = Math.round(97 + Math.sin(demoTimer / 20) * 1);
+    const raw = Math.round(2048 + Math.sin(demoTimer / 2) * 800 + (Math.random() - 0.5) * 200);
+    updateMetrics(bpm, spo2, raw);
+  }, 200);
+}
+
+// Auto-draw loop
+setInterval(drawECG, 100);
+</script>
+</body>
+</html>
